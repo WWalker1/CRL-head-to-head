@@ -1,6 +1,8 @@
 import { FRIEND_HISTORY_LIMIT, normalizeBattle, type FriendHistoryLog } from './friend-history';
 import { getPlayerBattleLog } from './clashRoyaleApi';
 import { createHash } from 'node:crypto';
+import { createR2Store } from './r2-objects';
+import { r2HistoryEnabled, historyManifest, readR2Payloads, hydrateHistory, persistR2History } from './r2-history';
 
 export type HistoryCaptureSnapshot = {
   digests: Record<string, string>;
@@ -11,11 +13,36 @@ export type HistoryCaptureSnapshot = {
 export type HistorySubject = { userId: string; playerTag: string; friendId?: string };
 export function historyTable(subject: HistorySubject) { return subject.friendId ? 'friend_match_history' : 'player_match_history'; }
 export function historyConflict(subject: HistorySubject) { return subject.friendId ? 'tracked_friend_id,physical_match_id' : 'user_id,player_tag,physical_match_id'; }
-export function historyQuery(client: any, subject: HistorySubject) {
+export function sqlHistoryQuery(client: any, subject: HistorySubject) {
   let query = client.from(historyTable(subject)).select('*').eq('user_id', subject.userId);
   query = subject.friendId ? query.eq('tracked_friend_id', subject.friendId) : query.eq('player_tag', subject.playerTag);
   return query.order('battle_time', { ascending: false }).limit(FRIEND_HISTORY_LIMIT);
 }
+/** All callers receive the existing row shape regardless of payload storage. */
+export async function historyQuery(client: any, subject: HistorySubject) {
+  if (!r2HistoryEnabled()) return sqlHistoryQuery(client, subject);
+  const manifest = await historyManifest(client, subject);
+  const result = await sqlHistoryQuery(client, subject);
+  if (result.error || manifest?.backend !== 'r2') return result;
+  const payloads = await readR2Payloads(createR2Store(), manifest, subject);
+  // A concurrent sync may have moved the retained window while R2 was read.
+  const stable = await historyManifest(client, subject);
+  if (stable?.revision !== manifest.revision || stable.generation !== manifest.generation) {
+    throw new Error('History changed while reading; retry');
+  }
+  return { ...result, data: hydrateHistory(result.data || [], payloads) };
+}
+
+export async function saveHistoryPredictions(client: any, subject: HistorySubject, rows: any[]) {
+  if (r2HistoryEnabled() && (await historyManifest(client, subject))?.backend === 'r2') {
+    return client.rpc('r2_history_patch_predictions', {
+      p_user_id: subject.userId, p_subject_type: subject.friendId ? 'friend' : 'player',
+      p_subject_id: subject.friendId || subject.playerTag, p_rows: rows,
+    });
+  }
+  return client.from(historyTable(subject)).upsert(rows, { onConflict: historyConflict(subject) });
+}
+
 export function asFriendHistory(row: any): FriendHistoryLog {
   return { ...row, friend_result: row.friend_result ?? row.result, friend_deck: row.friend_deck ?? row.player_deck };
 }
@@ -35,6 +62,15 @@ export async function persistHistory(client: any, subject: HistorySubject, battl
     const { friend_result, friend_deck, ...rest } = row;
     return { ...rest, user_id: subject.userId, player_tag: subject.playerTag, result: friend_result, player_deck: friend_deck };
   });
+  if (rows.length && r2HistoryEnabled()) {
+    const manifest = await historyManifest(client, subject);
+    if (manifest?.backend === 'r2') {
+      const count = await persistR2History(client, subject, rows, unique.map(r => r.physical_match_id), digest,
+        () => sqlHistoryQuery(client, subject));
+      if (snapshot) { snapshot.digests[snapshotKey] = digest; snapshot.onWrite?.(count); }
+      return count;
+    }
+  }
   if (rows.length) {
     const { error } = await client.from(historyTable(subject)).upsert(rows, { onConflict: historyConflict(subject), ignoreDuplicates: true });
     if (error) throw new Error('Could not store match history. Check migration 009.');
