@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { createR2Store, decodeSnapshot, encodeSnapshot, sha256, type ObjectStore } from './r2-objects';
 import { FRIEND_HISTORY_LIMIT } from './history-limits';
 import type { HistorySubject } from './history-storage';
 
 export const r2HistoryEnabled = () => process.env.R2_HISTORY_ENABLED === '1';
+export const r2ShadowEnabled = () => r2HistoryEnabled() && process.env.R2_HISTORY_SHADOW_WRITE === '1';
 const identity = (s: HistorySubject) => ({ p_user_id: s.userId, p_subject_type: s.friendId ? 'friend' : 'player', p_subject_id: s.friendId || s.playerTag });
-export interface HistoryManifest { backend: 'shadow' | 'r2'; generation: string; revision: number; object_key: string; checksum: string; source_ids: string[]; sql_fingerprint: string | null }
+export interface HistoryManifest { backend: 'shadow' | 'r2'; generation: string; revision: number; object_key: string; checksum: string; source_ids: string[]; sql_fingerprint: string | null; compacted?: boolean }
 export async function historyManifest(client: any, subject: HistorySubject): Promise<HistoryManifest | null> {
   const result = await client.rpc('r2_history_state', identity(subject));
   if (result.error) throw new Error('History routing unavailable');
@@ -59,13 +61,44 @@ export async function mirrorHistoryToR2(client: any, subject: HistorySubject, ac
   if (exported.error || !exported.data) throw new Error('History export failed');
   if (exported.data.backend === 'r2') throw new Error('Subject already uses R2');
   const rows = exported.data.rows;
-  const uploaded = await uploadVerified(client, subject, null, rows, store);
+  const existing = await historyManifest(client, subject);
+  if (!activate && existing?.backend === 'shadow' && existing.sql_fingerprint === exported.data.fingerprint) {
+    // A successful PUT from a prior attempt is useful only if the replica can still be read.
+    const payloads = await readR2Payloads(store, existing, subject);
+    if (!isDeepStrictEqual(payloads, rows)) throw new Error('Existing history replica differs from SQL');
+    return { ...existing, unchanged: true };
+  }
+  const uploaded = await uploadVerified(client, subject, existing, rows, store);
   const result = await client.rpc('r2_history_publish', {
     ...identity(subject), p_key: uploaded.key, p_checksum: uploaded.checksum,
     p_fingerprint: exported.data.fingerprint, p_activate: activate,
   });
   if (result.error) throw new Error('History changed during export; retry mirror');
   return result.data;
+}
+
+/** Verification never activates a subject or modifies SQL counters/payloads. */
+export async function verifyHistoryReplica(client: any, subject: HistorySubject, store = createR2Store()) {
+  const exported = await client.rpc('r2_history_export', identity(subject));
+  if (exported.error || !exported.data) throw new Error('History export failed');
+  const state = await historyManifest(client, subject);
+  if (!state) throw new Error('History has no replica');
+  const payloads = await readR2Payloads(store, state, subject);
+  const current = await client.rpc('r2_history_export', identity(subject));
+  const stable = await historyManifest(client, subject);
+  if (current.error || current.data?.fingerprint !== exported.data.fingerprint ||
+      !stable || stable.revision !== state.revision || stable.generation !== state.generation) {
+    throw new Error('History changed during replica verification; retry');
+  }
+  const rows = exported.data.rows as any[];
+  if (payloads.length !== rows.length ||
+      !isDeepStrictEqual(hydrateHistory(rows, payloads), rows) && !state.compacted) {
+    throw new Error('History replica payloads differ from SQL');
+  }
+  // hydrateHistory checks exact match-ID coverage even after payload compaction.
+  hydrateHistory(rows, payloads);
+  return { backend: state.backend, revision: state.revision, matches: rows.length,
+    comparison: state.compacted ? 'checksum-and-index' : 'sql-payload-parity', verified: true };
 }
 
 /** SQL row inserts and existing aggregate triggers commit atomically with the pointer.

@@ -4,11 +4,33 @@ on:
     paths:
       - 'supabase/**'
       - 'lib/*history*'
+      - 'lib/r2-*'
+      - 'scripts/*r2*'
+      - 'package*.json'
+      - 'workers/nightly-sync/**'
       - '.github/workflows/r2-history-contract.yml'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
+  application:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test -- --runInBand --silent
+      - run: npm run test:r2:database
+      - run: npm run test:r2:integration
+      - run: npx tsc --noEmit
+      - run: npm run build -- --webpack
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://example.supabase.co
+          NEXT_PUBLIC_SUPABASE_ANON_KEY: build-placeholder
+          SUPABASE_SERVICE_ROLE_KEY: build-placeholder
   postgres:
     runs-on: ubuntu-latest
     services:

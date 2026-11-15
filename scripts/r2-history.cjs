@@ -2,16 +2,22 @@
 // Compile first: node workers/nightly-sync/build.cjs
 const { createClient } = require('@supabase/supabase-js');
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { runHistoryReplication, initialReplicationProgress } = require('../workers/nightly-sync/dist/lib/r2-replication.js');
 const { createR2Store, encodeSnapshot, sha256, decodeSnapshot } = require('../workers/nightly-sync/dist/lib/r2-objects.js');
-const { mirrorHistoryToR2, historyManifest, readR2Payloads, hydrateHistory } = require('../workers/nightly-sync/dist/lib/r2-history.js');
+const { mirrorHistoryToR2, historyManifest, readR2Payloads, hydrateHistory, verifyHistoryReplica } = require('../workers/nightly-sync/dist/lib/r2-history.js');
 
 async function main() {
-  const [action, userId, playerTag, friendId] = process.argv.slice(2).filter(x => x !== '--execute');
+  const args = process.argv.slice(2);
+  const option = name => { const at = args.indexOf(name); return at < 0 ? undefined : args[at + 1]; };
+  const positional = args.filter((value, index) => value !== '--execute' && value !== '--restart' && !['--limit', '--checkpoint'].includes(value) && !['--limit', '--checkpoint'].includes(args[index - 1]));
+  const [action, userId, playerTag, friendId] = positional;
   const execute = process.argv.includes('--execute');
-  if (!['inspect', 'mirror', 'activate', 'compact', 'restore', 'gc', 'smoke'].includes(action)) {
+  if (!['inspect', 'mirror', 'activate', 'compact', 'restore', 'gc', 'smoke', 'verify', 'replicate-all', 'verify-all'].includes(action)) {
     throw new Error('Usage: r2-history.cjs inspect|mirror|activate|compact|restore USER_ID PLAYER_TAG [FRIEND_ID] [--execute], or gc|smoke [--execute]');
   }
-  if (action !== 'inspect' && !execute) { console.log(JSON.stringify({ action, dryRun: true, message: 'No change made. Add --execute in the intended test/production environment.' })); return; }
+  if (!['inspect', 'verify', 'verify-all'].includes(action) && !execute) { console.log(JSON.stringify({ action, dryRun: true, message: 'No change made. Add --execute in the intended test/production environment.' })); return; }
   const store = createR2Store();
   if (action === 'smoke') {
     const key = 'history-v1/probe/' + randomUUID() + '/' + randomUUID() + '.json.gz';
@@ -27,6 +33,28 @@ async function main() {
     auth: { persistSession: false, autoRefreshToken: false },
     global: { fetch: (url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(30000) }) },
   });
+  if (['replicate-all', 'verify-all'].includes(action)) {
+    const file = path.resolve(option('--checkpoint') || '.local/r2-' + action + '.json');
+    const scopeHash = sha256(JSON.stringify([process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.R2_ENDPOINT, process.env.R2_BUCKET, action]));
+    let progress = initialReplicationProgress();
+    if (!args.includes('--restart')) {
+      try {
+        const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+        if (saved.scopeHash !== scopeHash) throw new Error('Checkpoint belongs to a different database, bucket or action');
+        progress = saved.progress;
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    const checkpoint = async state => {
+      await fs.mkdir(path.dirname(file), { recursive: true });
+      const temporary = file + '.' + randomUUID() + '.tmp';
+      await fs.writeFile(temporary, JSON.stringify({ scopeHash, progress: state }), { mode: 0o600 });
+      await fs.rename(temporary, file);
+    };
+    const result = await runHistoryReplication(client, store, action === 'replicate-all' ? 'replicate' : 'verify', Number(option('--limit') || 200), progress, checkpoint);
+    // Checkpoints contain owner IDs, but logs contain aggregate counts only.
+    const { cursor, ...counts } = result;
+    console.log(JSON.stringify({ action, ...counts })); return;
+  }
   if (action === 'gc') {
     const claimed = await client.rpc('r2_history_gc_claim');
     if (claimed.error) throw new Error('Garbage collection claim failed');
@@ -46,6 +74,7 @@ async function main() {
     const state = await mirrorHistoryToR2(client, subject, action === 'activate', store);
     console.log(JSON.stringify({ action, backend: state.backend, revision: state.revision })); return;
   }
+  if (action === 'verify') { console.log(JSON.stringify(await verifyHistoryReplica(client, subject, store))); return; }
   const exported = await client.rpc('r2_history_export', scope);
   if (exported.error) throw new Error('History index export failed');
   const state = await historyManifest(client, subject);
@@ -62,7 +91,8 @@ async function main() {
   if (result.error) throw new Error(action + ' refused; verify cohort revision and mirror window');
   console.log(JSON.stringify({ action, success: true }));
 }
-main().catch(error => {
+module.exports = { main };
+if (require.main === module) main().catch(error => {
   // These messages deliberately omit secrets, object contents, and raw database errors.
   console.error(error instanceof Error ? error.message : 'History operation failed');
   process.exitCode = 1;

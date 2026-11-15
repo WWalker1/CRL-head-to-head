@@ -1,5 +1,7 @@
 # R2 match payload storage
 
+Updated November 15, 2026.
+
 Implementation branch: `codex/r2-history-testing`, based on online main
 `f11dd6b5e5c564819022c07a206b743ca69dc3ca`.
 
@@ -69,15 +71,15 @@ existing processing is separate from the detailed history path.
 
 ## Files
 
-- `lib/r2-objects.ts`: bounded gzip/JSON, SHA-256, narrow signed S3 object
-  transport, private endpoint validation, request/byte metrics. Uses Node
-  built-ins; no new package or worker runtime dependency.
+- `lib/r2-objects.ts`: bounded gzip/JSON, SHA-256, the pinned official AWS S3 SDK
+  transport, private endpoint validation, request/byte metrics. The web and
+  standalone worker lockfiles both include the SDK.
 - `lib/r2-history.ts`: payload validation/hydration, verified mirroring,
   merge/retention, exact-ID comparison and commit retries.
 - `lib/history-storage.ts`: disabled-by-default routing and unchanged API row shape.
 - `lib/history-insights.ts`: SQL prediction persistence through the adapter.
 - `app/api/rivalry-shares/route.ts`: sharing uses the same payload-aware reader.
-- `supabase/proposals/r2_history.sql`: reviewed additive schema/RPC proposal.
+- `supabase/proposals/r2_history.sql`: reviewed additive schema/RPC proposal, tested against embedded PostgreSQL.
   It is intentionally not applied and not in the automatic migration list.
 - `scripts/r2-history.cjs`: explicit operator actions, dry-run by default.
 - `supabase/tests/r2_history_contract.sql` and workflow: disposable PostgreSQL
@@ -93,6 +95,7 @@ Set only in server environments:
 
 ```dotenv
 R2_HISTORY_ENABLED=0
+R2_HISTORY_SHADOW_WRITE=0
 R2_ENDPOINT=https://ACCOUNT_ID.r2.cloudflarestorage.com
 R2_BUCKET=rival-royale-history-test
 R2_ACCESS_KEY_ID=
@@ -115,7 +118,8 @@ safely read compacted payloads.
 ## Test and rollout runbook
 
 1. Run the full Jest suite and typecheck. Compile both deployment targets.
-2. Run the disposable Postgres contract workflow. It bootstraps the baseline
+2. Run `npm run test:r2:database` and `npm run test:r2:integration` locally,
+   then the disposable Postgres contract workflow. It bootstraps the baseline
    migrations, applies the proposal, and tests activation, mirror retention,
    exact-once counter changes, stale revisions, predictions, compaction,
    restoration, ownership, grants, and deletion cleanup records.
@@ -166,6 +170,51 @@ an R2 outage. After compaction it downloads the committed snapshot and restores
 decks with UPDATE, so history insert/counter triggers never replay. Concurrent
 sync changes cause a revision refusal; retry from the current revision.
 
+Bulk replication is available before any activation:
+
+```sh
+# Omit --execute for a no-change dry run.
+node scripts/r2-history.cjs replicate-all --limit 200 --execute
+node scripts/r2-history.cjs verify-all --limit 200
+```
+
+Each command saves a private checkpoint under ignored `.local/`, advances only
+following a verified subject, and resumes the next batch from that cursor.
+A failed subject stops the run without skipping it. Use `--restart` for a fresh
+full pass after completion. A checkpoint is bound to its database, bucket and
+operation. Completed passes prove per-subject comparisons at their observation
+times, not a global instantaneous snapshot of a changing database.
+
+Set `R2_HISTORY_SHADOW_WRITE=1` alongside `R2_HISTORY_ENABLED=1` after installing
+the schema and credentials to copy new SQL captures automatically. SQL remains
+authoritative for every shadow subject. The source digest avoids unchanged
+scheduled captures; repeated bulk copies verify and reuse unchanged snapshots.
+Replication errors leave SQL data intact, surface sync failure, and retry later.
+Neither `replicate-all` nor `verify-all` can activate or compact a subject.
+
+Use `verify USER_ID PLAYER_TAG FRIEND_ID` to check a specific replica. Before
+compaction it compares full SQL payloads and exact IDs; after compaction it can
+check checksums and retained-ID coverage, not comparison with removed SQL decks.
+
+## Cloudflare MCP connection
+
+The account-management connection and runtime object-storage credentials are
+separate. Cloudflare's official endpoint is `https://mcp.cloudflare.com/mcp`.
+It supports OAuth for selecting the account/permissions. A ready-to-copy Codex
+configuration is in `docs/cloudflare-mcp.example.toml`; it is not automatically
+loaded and no account is connected by this branch.
+
+After the account is available, connect through the MCP client's OAuth flow and
+verify the account and bucket names. Use that connection for setup/inspection;
+the deployed app continues to use the S3 SDK directly. It never depends on an
+agent or MCP server being online. Bucket-scoped R2 S3 keys belong only in server
+secrets; they are not the OAuth token for the MCP connection.
+
+Sources: https://developers.cloudflare.com/agents/model-context-protocol/cloudflare/servers-for-cloudflare/
+and https://developers.cloudflare.com/r2/api/tokens/ .
+
+## Cleanup operations
+
 GC must be run regularly by an operator or an explicitly configured maintenance
 job. It claims up to 200 unreferenced objects older than 72 hours, deletes them,
 then acknowledges the SQL journal row. Current and prior manifest references
@@ -201,15 +250,25 @@ bandwidth are separate from R2's free internet egress.
 
 ## Verification recorded locally
 
-- Full JavaScript suite: 213 tests across 37 suites (including 14 new R2 tests).
+- Full JavaScript suite: 219 tests across 38 suites (including replication tests).
 - TypeScript check and standalone Railway sync compilation pass.
-- Next production build passes with `--webpack` and placeholder build-only
-  configuration. Default Turbopack cannot bind its internal port in this
-  sandbox; no application setting was changed to work around that.
-- The build exposed an existing invalid route export:
-  `MAX_TRACKED_FRIENDS` in add-friend is now module-private; behavior unchanged.
-- PostgreSQL contract execution and real R2/end-to-end tests are pending.
-  Docker has no running daemon here, and new R2 credentials are not configured.
-- No UI, model, existing scheduler, or production environment changes.
+- Real embedded PostgreSQL schema/contract checks pass. These detected and
+  corrected a join ambiguity and a trigger-variable qualification error that
+  the original mocks did not detect.
+- The combined PostgreSQL/object test passes bulk copy, exact payload parity,
+  changed-source detection, deduplication through 20 repeated syncs, the 72-hour
+  mirror gate, ingestion after compaction, scoring without R2 rewrites,
+  garbage-collection protection, restoration without replaying counters, and
+  isolation of two accounts tracking the same friend.
+- Local PostgreSQL is PGlite 18.6. Its harness substitutes built-in v4 UUID
+  generation for optional uuid-ossp loading; feature SQL is unchanged. The
+  workflow additionally exercises native Postgres 17.6 when run on GitHub.
+- Next production build is verified with `--webpack` and placeholder build-only
+  configuration. No real provider or game API is contacted during that build.
+- Real Cloudflare bucket/SDK authentication and deployed end-to-end checks are
+  pending account credentials. A passing in-memory object test does not verify
+  real R2 networking or permissions.
+- No UI, model, existing scheduler, production schema, or production environment
+  changes have been made. Both runtime R2 flags remain off by default.
 
 This is preparation for a tested rollout, not a report of a completed migration.

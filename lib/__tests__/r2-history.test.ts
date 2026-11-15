@@ -1,6 +1,6 @@
 /** @jest-environment node */
 import { createHash } from 'node:crypto';
-import { encodeSnapshot, decodeSnapshot, sha256, createR2Store, signObjectRequest } from '../r2-objects';
+import { encodeSnapshot, decodeSnapshot, sha256, createR2Store } from '../r2-objects';
 import { hydrateHistory, mergeRecentHistory, persistR2History, validateSnapshot } from '../r2-history';
 
 const subject = { userId: 'user-a', playerTag: '#ABC' };
@@ -144,35 +144,32 @@ describe('private R2 transport', () => {
   const env = { R2_ENDPOINT: 'https://abc123.r2.cloudflarestorage.com', R2_BUCKET: 'test-history',
     R2_ACCESS_KEY_ID: 'test-access', R2_SECRET_ACCESS_KEY: 'test-secret' };
   test('rejects unsafe endpoints and keys before making requests', async () => {
-    const request = jest.fn();
-    expect(() => createR2Store({ ...env, R2_ENDPOINT: 'https://evil.example' }, request)).toThrow('endpoint');
-    await expect(createR2Store(env, request).get('../secret')).rejects.toThrow('key');
-    expect(request).not.toHaveBeenCalled();
+    const transport = { send: jest.fn() };
+    expect(() => createR2Store({ ...env, R2_ENDPOINT: 'https://evil.example' }, transport)).toThrow('endpoint');
+    await expect(createR2Store(env, transport).get('../secret')).rejects.toThrow('key');
+    expect(transport.send).not.toHaveBeenCalled();
   });
-  test('signed PUT/GET round trip, status failures and idempotent deletion', async () => {
+  test('SDK PUT/GET round trip, status failures and idempotent deletion', async () => {
     let stored = Buffer.alloc(0);
-    const request = jest.fn(async (_url: any, init: any) => {
-      expect(init.redirect).toBe('error');
-      expect(init.headers.authorization).toContain('Credential=test-access/');
-      expect(init.headers.authorization).not.toContain('test-secret');
-      if (init.method === 'PUT') { stored = Buffer.from(init.body); return new Response(null, { status: 200 }); }
-      if (init.method === 'DELETE') return new Response(null, { status: 404 });
-      return new Response(stored);
-    }) as unknown as typeof fetch;
-    const store = createR2Store(env, request);
+    const transport = { send: jest.fn(async (command: any, options: any) => {
+      expect(options.abortSignal).toBeDefined();
+      expect(command.input.Bucket).toBe('test-history');
+      if (command.constructor.name === 'PutObjectCommand') { stored = Buffer.from(command.input.Body); return {}; }
+      if (command.constructor.name === 'DeleteObjectCommand') throw { $metadata: { httpStatusCode: 404 } };
+      return { Body: (async function* () { yield stored; })(), ContentLength: stored.length };
+    }) };
+    const store = createR2Store(env, transport);
     const key = 'history-v1/user/generation/object.json.gz';
     await store.put(key, Buffer.from('payload'));
     expect((await store.get(key)).toString()).toBe('payload');
     await store.delete(key);
-    const failed = createR2Store(env, jest.fn(async () => new Response('secret body', { status: 403 })) as unknown as typeof fetch);
+    const failed = createR2Store(env, { send: jest.fn(async () => { throw { message: 'secret body', $metadata: { httpStatusCode: 403 } }; }) });
     await expect(failed.get(key)).rejects.toThrow('403');
   });
-  test('signature is sensitive to body, method, path and time', () => {
-    const time = new Date('2026-11-14T12:00:00Z');
-    const url = new URL('https://abc.r2.cloudflarestorage.com/bucket/key');
-    const sign = (method: string, value: string) => signObjectRequest(url, method, Buffer.from(value), 'access', 'secret', time);
-    expect(sign('GET', '')['x-amz-date']).toBe('20261114T120000Z');
-    expect(sign('PUT', 'a').authorization).not.toBe(sign('PUT', 'b').authorization);
-    expect(sign('GET', '').authorization).not.toBe(sign('PUT', '').authorization);
+  test('rejects an oversized response before reading its body', async () => {
+    const destroy = jest.fn();
+    const store = createR2Store(env, { send: jest.fn(async () => ({ ContentLength: 3 * 1024 * 1024, Body: { destroy } })) });
+    await expect(store.get('history-v1/u/g/o.json.gz')).rejects.toThrow('oversized');
+    expect(destroy).toHaveBeenCalled();
   });
 });

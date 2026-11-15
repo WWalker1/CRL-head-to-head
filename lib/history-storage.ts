@@ -2,7 +2,7 @@ import { FRIEND_HISTORY_LIMIT, normalizeBattle, type FriendHistoryLog } from './
 import { getPlayerBattleLog } from './clashRoyaleApi';
 import { createHash } from 'node:crypto';
 import { createR2Store } from './r2-objects';
-import { r2HistoryEnabled, historyManifest, readR2Payloads, hydrateHistory, persistR2History } from './r2-history';
+import { r2HistoryEnabled, r2ShadowEnabled, historyManifest, readR2Payloads, hydrateHistory, persistR2History, mirrorHistoryToR2 } from './r2-history';
 
 export type HistoryCaptureSnapshot = {
   digests: Record<string, string>;
@@ -21,16 +21,17 @@ export function sqlHistoryQuery(client: any, subject: HistorySubject) {
 /** All callers receive the existing row shape regardless of payload storage. */
 export async function historyQuery(client: any, subject: HistorySubject) {
   if (!r2HistoryEnabled()) return sqlHistoryQuery(client, subject);
-  const manifest = await historyManifest(client, subject);
-  const result = await sqlHistoryQuery(client, subject);
-  if (result.error || manifest?.backend !== 'r2') return result;
-  const payloads = await readR2Payloads(createR2Store(), manifest, subject);
-  // A concurrent sync may have moved the retained window while R2 was read.
-  const stable = await historyManifest(client, subject);
-  if (stable?.revision !== manifest.revision || stable.generation !== manifest.generation) {
-    throw new Error('History changed while reading; retry');
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const manifest = await historyManifest(client, subject);
+    const result = await sqlHistoryQuery(client, subject);
+    if (result.error || manifest?.backend !== 'r2') return result;
+    const payloads = await readR2Payloads(createR2Store(), manifest, subject);
+    // A concurrent sync may have moved the retained window while R2 was read.
+    const stable = await historyManifest(client, subject);
+    if (stable?.revision !== manifest.revision || stable.generation !== manifest.generation) continue;
+    return { ...result, data: hydrateHistory(result.data || [], payloads) };
   }
-  return { ...result, data: hydrateHistory(result.data || [], payloads) };
+  throw new Error('History changed repeatedly while reading; retry');
 }
 
 export async function saveHistoryPredictions(client: any, subject: HistorySubject, rows: any[]) {
@@ -74,6 +75,9 @@ export async function persistHistory(client: any, subject: HistorySubject, battl
   if (rows.length) {
     const { error } = await client.from(historyTable(subject)).upsert(rows, { onConflict: historyConflict(subject), ignoreDuplicates: true });
     if (error) throw new Error('Could not store match history. Check migration 009.');
+    // Opt-in shadow replication leaves SQL authoritative. Failure is surfaced to
+    // the sync result; SQL data already committed remains safe for the next retry.
+    if (r2ShadowEnabled()) await mirrorHistoryToR2(client, subject);
     if (snapshot) {
       // Publish the digest only after the complete history upsert has committed successfully.
       const state = await client.from('history_subject_totals').update({ last_log_digest: digest })

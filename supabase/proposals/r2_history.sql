@@ -115,13 +115,13 @@ $$;
 
 CREATE FUNCTION public.r2_history_guard() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
-DECLARE subject_type text; subject_id text; routed boolean; internal_write boolean;
+DECLARE v_subject_type text; v_subject_id text; routed boolean; internal_write boolean;
 BEGIN
-  subject_type:=CASE WHEN TG_TABLE_NAME='player_match_history' THEN 'player' ELSE 'friend' END;
-  subject_id:=CASE WHEN subject_type='player' THEN to_jsonb(NEW)->>'player_tag' ELSE to_jsonb(NEW)->>'tracked_friend_id' END;
-  PERFORM public.r2_history_lock(NEW.user_id,subject_type,subject_id);
-  SELECT EXISTS(SELECT 1 FROM public.r2_history_manifests m WHERE m.user_id=NEW.user_id AND m.subject_type=r2_history_guard.subject_type
-    AND m.subject_id=r2_history_guard.subject_id AND m.backend='r2') INTO routed;
+  v_subject_type:=CASE WHEN TG_TABLE_NAME='player_match_history' THEN 'player' ELSE 'friend' END;
+  v_subject_id:=CASE WHEN v_subject_type='player' THEN to_jsonb(NEW)->>'player_tag' ELSE to_jsonb(NEW)->>'tracked_friend_id' END;
+  PERFORM public.r2_history_lock(NEW.user_id,v_subject_type,v_subject_id);
+  SELECT EXISTS(SELECT 1 FROM public.r2_history_manifests m WHERE m.user_id=NEW.user_id AND m.subject_type=v_subject_type
+    AND m.subject_id=v_subject_id AND m.backend='r2') INTO routed;
   internal_write:=coalesce(current_setting('rival.r2_internal',true),'')='1';
   IF routed AND NOT internal_write AND (TG_OP='INSERT' OR
      (to_jsonb(NEW)->'player_deck') IS DISTINCT FROM (to_jsonb(OLD)->'player_deck') OR
@@ -321,6 +321,22 @@ BEGIN
     ORDER BY g.created_at LIMIT 200 FOR UPDATE SKIP LOCKED
   ) RETURNING o.*;
 END;
+$$;
+
+-- Keyset pagination supports resumable backfills without per-account API fetches.
+CREATE FUNCTION public.r2_history_subjects(p_after_user uuid,p_after_type text,p_after_id text,p_limit integer)
+RETURNS TABLE(user_id uuid,subject_type text,subject_id text,player_tag text,backend text)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT s.user_id,s.subject_type,s.subject_id,
+    CASE WHEN s.subject_type='player' THEN s.subject_id ELSE f.friend_player_tag END,
+    coalesce(m.backend,'sql')
+  FROM public.history_subject_totals s
+  LEFT JOIN public.tracked_friends f ON s.subject_type='friend' AND f.id::text=s.subject_id AND f.user_id=s.user_id
+  LEFT JOIN public.r2_history_manifests m ON m.user_id=s.user_id AND m.subject_type=s.subject_type AND m.subject_id=s.subject_id
+  WHERE (s.subject_type='player' OR f.id IS NOT NULL)
+    AND (p_after_user IS NULL OR (s.user_id,s.subject_type,s.subject_id)>(p_after_user,p_after_type,p_after_id))
+  ORDER BY s.user_id,s.subject_type,s.subject_id
+  LIMIT least(greatest(p_limit,1),200);
 $$;
 -- Restrict every new RPC, including trigger helpers, before committing.
 DO $$
