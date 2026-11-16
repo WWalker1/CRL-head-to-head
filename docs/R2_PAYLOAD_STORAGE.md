@@ -265,9 +265,22 @@ bandwidth are separate from R2's free internet egress.
   workflow additionally exercises native Postgres 17.6 when run on GitHub.
 - Next production build is verified with `--webpack` and placeholder build-only
   configuration. No real provider or game API is contacted during that build.
-- Real Cloudflare bucket/SDK authentication and deployed end-to-end checks are
-  pending account credentials. A passing in-memory object test does not verify
-  real R2 networking or permissions.
+- Cloudflare infrastructure was provisioned on 2026-11-16 in account
+  `055eb60bed6fc1d145e0fddec35ebaef`: `rival-royale-history-test` and
+  `rival-royale-history-prod` (Standard, ENAM). Both have r2.dev disabled and
+  no custom public domains. The existing `palate-photos` bucket was untouched.
+- A synthetic text object was uploaded, downloaded with exact content
+  verification, and deleted in the test bucket through the Cloudflare plugin.
+  This verifies the plugin's object access, not the application's S3 credentials.
+- The plugin's OAuth connection cannot create runtime API tokens (Cloudflare
+  returned HTTP 403: no OAuth scope covers token management). In the R2
+  dashboard, create separate Object Read & Write API tokens scoped to the test
+  and production buckets respectively. Store their Access Key ID and Secret
+  Access Key in server secrets; never commit or print them. The S3 endpoint is
+  `https://055eb60bed6fc1d145e0fddec35ebaef.r2.cloudflarestorage.com`.
+- Real S3 SDK authentication and deployed end-to-end checks remain pending
+  those runtime credentials. Neither the plugin probe nor an in-memory object
+  test verifies the application's SDK networking or permissions.
 - No UI, model, existing scheduler, production schema, or production environment
   changes have been made. Both runtime R2 flags remain off by default.
 
