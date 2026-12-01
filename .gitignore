@@ -2,6 +2,7 @@
 
 # dependencies
 /node_modules
+workers/nightly-sync/node_modules/
 /.pnp
 .pnp.js
 .yarn/install-state.gz

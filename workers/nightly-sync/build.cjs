@@ -29,4 +29,5 @@ function compile(relative) {
 }
 compile('utils/battleProcessor.ts');
 compile('lib/scheduled-sync.ts');
+compile('lib/r2-replication.ts');
 console.log('Compiled ' + seen.size + ' sync modules');

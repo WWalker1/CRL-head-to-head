@@ -1,7 +1,7 @@
 import { canonicalDeck, summarizeFriendHistory, type FriendHistorySummary } from './friend-history';
 import { SKILL_MODES, summarizeMatchupSkill } from './matchup-skill';
 import { buildPlayerStats } from './player-stats';
-import { asFriendHistory, historyConflict, historyQuery, historyTable, type HistorySubject } from './history-storage';
+import { asFriendHistory, saveHistoryPredictions, historyQuery, type HistorySubject } from './history-storage';
 
 function modelDeck(deck: any) {
   if (!deck || deck.cards?.length !== 8 || !deck.tower || !Number.isInteger(deck.towerLevel)) return null;
@@ -62,7 +62,7 @@ export async function readHistoryInsights(client: any, subject: HistorySubject) 
           for (const score of prediction.scores ?? []) if (typeof score.probability === 'number' && Number.isFinite(score.probability) && score.probability >= 0 && score.probability <= 1) scores.set(score.id, score.probability);
         }
         const updated = group.map(row => ({ ...row, expected_win_probability: scores.get(row.physical_match_id) ?? null, prediction_model_version: version, prediction_training_cutoff: metadata.training_cutoff, prediction_eligible: scores.has(row.physical_match_id), prediction_scored_at: new Date().toISOString() }));
-        const { error: saveError } = await client.from(historyTable(subject)).upsert(updated, { onConflict: historyConflict(subject) });
+        const { error: saveError } = await saveHistoryPredictions(client, subject, updated);
         if (saveError) throw new Error('prediction persistence failed');
         const byId = new Map(updated.map(row => [row.physical_match_id, row]));
         rows = rows.map(row => byId.get(row.physical_match_id) ?? row);

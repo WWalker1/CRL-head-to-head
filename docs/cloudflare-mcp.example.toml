@@ -1,0 +1,5 @@
+# Example for a Codex MCP configuration, not loaded by the application.
+# Add to the intended client's MCP settings once the Cloudflare account is ready.
+# Authorize with OAuth. Do not put the R2 Secret Access Key into this file.
+[mcp_servers.cloudflare]
+url = "https://mcp.cloudflare.com/mcp"
