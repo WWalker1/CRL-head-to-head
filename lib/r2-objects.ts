@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { S3Client, GetObjectCommand, PutObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { NodeHttpHandler } from '@smithy/node-http-handler';
+import { ProxyAgent } from 'proxy-agent';
 import { gzipSync, gunzipSync } from 'node:zlib';
 
 const metrics = { gets: 0, puts: 0, deletes: 0, uploadedBytes: 0, downloadedBytes: 0, failedRequests: 0 };
@@ -40,6 +42,9 @@ export function createR2Store(env: Record<string, string | undefined> = process.
   if (!transport && env === process.env && cached?.key === cacheKey) return cached.store;
   const client = transport || new S3Client({
     endpoint: endpoint.href, region: 'auto', forcePathStyle: true, maxAttempts: 1,
+    // The SDK's default agent ignores HTTPS_PROXY. Honor the environment's
+    // configured proxy and NO_PROXY; connect directly when none applies.
+    requestHandler: new NodeHttpHandler({ httpsAgent: new ProxyAgent({ keepAlive: true }) }),
     // Verify our own SHA-256 on every snapshot; avoid optional AWS-only checksum behavior.
     requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED',
     credentials: { accessKeyId: access, secretAccessKey: secret },
@@ -59,7 +64,8 @@ export function createR2Store(env: Record<string, string | undefined> = process.
       if (method === 'DELETE' && error?.$metadata?.httpStatusCode === 404) return Buffer.alloc(0);
       metrics.failedRequests++;
       const status = Number(error?.$metadata?.httpStatusCode);
-      throw new Error('R2 ' + method + ' failed' + (Number.isInteger(status) ? ' (' + status + ')' : ''));
+      const code = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(error?.code) ? error.code : undefined;
+      throw new Error('R2 ' + method + ' failed' + (Number.isInteger(status) ? ' (' + status + ')' : code ? ' (' + code + ')' : ''));
     }
     if (method !== 'GET') return Buffer.alloc(0);
     if (!response.Body || response.ContentLength > MAX_OBJECT_BYTES) {

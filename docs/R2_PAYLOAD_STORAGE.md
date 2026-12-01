@@ -106,6 +106,12 @@ Use separate test/production bucket-scoped Object Read & Write credentials.
 Do not put secrets in Git, browser variables, commands saved to shell history,
 logs, or chat. The endpoint must match the bucket's jurisdiction.
 
+The R2 SDK honors standard HTTP(S) proxy variables and `NO_PROXY`. Managed
+execution environments can require that proxy even when direct DNS resolution
+fails. Do not change the Mac's system DNS or disable TLS verification to work
+around it. The smoke command preserves the original upload/read error if
+cleanup also fails, and reports allowlisted network error codes without secrets.
+
 All web and worker versions must understand routing before any subject is
 activated. Turn on `R2_HISTORY_ENABLED=1` only after schema/credentials are
 available. That flag alone enrolls nobody: subjects remain SQL-backed until
@@ -278,9 +284,13 @@ bandwidth are separate from R2's free internet egress.
   and production buckets respectively. Store their Access Key ID and Secret
   Access Key in server secrets; never commit or print them. The S3 endpoint is
   `https://055eb60bed6fc1d145e0fddec35ebaef.r2.cloudflarestorage.com`.
-- Real S3 SDK authentication and deployed end-to-end checks remain pending
-  those runtime credentials. Neither the plugin probe nor an in-memory object
-  test verifies the application's SDK networking or permissions.
+- Both runtime key pairs are now saved in ignored local credential files. The
+  real S3 SDK smoke command passed upload, checksum-verified readback, and
+  deletion in both buckets after configuring proxy-aware transport. Direct
+  networking had failed with ENOTFOUND because the SDK ignored the execution
+  environment's required HTTP proxy. No credentials are recorded in this file.
+- Deployed end-to-end checks and production data replication remain pending.
+  A successful synthetic probe does not establish production history parity.
 - No UI, model, existing scheduler, production schema, or production environment
   changes have been made. Both runtime R2 flags remain off by default.
 

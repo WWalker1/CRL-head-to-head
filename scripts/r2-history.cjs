@@ -22,10 +22,15 @@ async function main() {
   if (action === 'smoke') {
     const key = 'history-v1/probe/' + randomUUID() + '/' + randomUUID() + '.json.gz';
     const bytes = encodeSnapshot({ probe: true });
+    let failure;
     try {
       await store.put(key, bytes);
       if (!decodeSnapshot(await store.get(key), sha256(bytes)).probe) throw new Error('Probe verification failed');
-    } finally { await store.delete(key); }
+    } catch (error) { failure = error; throw error; }
+    finally {
+      // Cleanup must not hide the original upload/read failure.
+      try { await store.delete(key); } catch (error) { if (!failure) throw error; }
+    }
     console.log(JSON.stringify({ action, success: true })); return;
   }
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('Missing database server configuration');
