@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { createR2Store, decodeSnapshot, encodeSnapshot, sha256, type ObjectStore } from './r2-objects';
 import { FRIEND_HISTORY_LIMIT } from './history-limits';
+import { compactHistoryRow } from './history-deck-format';
 import type { HistorySubject } from './history-storage';
 
 export const r2HistoryEnabled = () => process.env.R2_HISTORY_ENABLED === '1';
@@ -25,7 +26,7 @@ export function validateSnapshot(value: any, subject: HistorySubject) {
   return value.rows as any[];
 }
 export async function readR2Payloads(store: ObjectStore, manifest: HistoryManifest, subject: HistorySubject) {
-  return validateSnapshot(decodeSnapshot(await store.get(manifest.object_key), manifest.checksum), subject);
+  return validateSnapshot(decodeSnapshot(await store.get(manifest.object_key), manifest.checksum), subject).map(compactHistoryRow);
 }
 export function hydrateHistory(skinny: any[], payloads: any[]) {
   const byId = new Map(payloads.map(row => [row.physical_match_id, row]));
@@ -45,7 +46,7 @@ export function mergeRecentHistory(existing: any[], incoming: any[]) {
 async function uploadVerified(client: any, subject: HistorySubject, manifest: HistoryManifest | null, rows: any[], store: ObjectStore) {
   const id = randomUUID();
   const key = 'history-v1/' + subject.userId + '/' + (manifest?.generation || id) + '/' + id + '.json.gz';
-  const bytes = encodeSnapshot({ schema: 1, userId: subject.userId, subjectType: subject.friendId ? 'friend' : 'player', subjectId: subject.friendId || subject.playerTag, rows });
+  const bytes = encodeSnapshot({ schema: 1, userId: subject.userId, subjectType: subject.friendId ? 'friend' : 'player', subjectId: subject.friendId || subject.playerTag, rows: rows.map(compactHistoryRow) });
   const checksum = sha256(bytes);
   // Register BEFORE upload; abandoned or ambiguously completed uploads are discoverable.
   const registered = await client.rpc('r2_history_register_object', { ...identity(subject), p_key: key, p_checksum: checksum, p_bytes: bytes.length });

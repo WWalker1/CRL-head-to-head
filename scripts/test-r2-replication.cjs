@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const { createTestDatabase } = require('./test-r2-database.cjs');
 const { runHistoryReplication } = require('../workers/nightly-sync/dist/lib/r2-replication.js');
-const { mirrorHistoryToR2, historyManifest, persistR2History, readR2Payloads, hydrateHistory } = require('../workers/nightly-sync/dist/lib/r2-history.js');
+const { mirrorHistoryToR2, historyManifest, persistR2History, readR2Payloads, hydrateHistory, verifyHistoryReplica } = require('../workers/nightly-sync/dist/lib/r2-history.js');
 
 function postgresClient(db) {
   return { rpc: async (name, args = {}) => {
@@ -30,7 +30,7 @@ async function main() {
     const objects = new Map(); let writes = 0;
     const store = { get: async key => { assert(objects.has(key), 'missing object'); return objects.get(key); },
       put: async (key, bytes) => { objects.set(key, bytes); writes++; }, delete: async key => { objects.delete(key); } };
-    const deck = { cards: Array.from({ length: 8 }, (_, n) => ({ id: String(26000000 + n), form: '0', level: 15 })), tower: '159000000', towerLevel: 15 };
+    const deck = { cards: Array.from({ length: 8 }, (_, n) => ({ id: String(26000000 + n), name: 'Known card ' + n, form: '0', level: 15 })), tower: '159000000', towerLevel: 15 };
     const makeRow = n => ({ user_id: userId, player_tag: '#OWNER',
       physical_match_id: createHash('sha256').update('match-' + n).digest('hex'),
       battle_time: new Date(Date.UTC(2026, 10, 1, 0, n)).toISOString(), mode: 'ladder', result: 'win',
@@ -63,6 +63,8 @@ async function main() {
     assert.equal(await capture([makeRow(61), makeRow(62), makeRow(62)]), 1);
     for (let n = 0; n < 20; n++) assert.equal(await capture([makeRow(61), makeRow(62)]), 0);
     assert.equal(await count(), 62);
+    assert((await verifyHistoryReplica(client, subject, store)).verified, 'new named API cards differ from trigger-normalized SQL');
+    assert((await readSql()).data.every(r => r.player_deck.cards.every(card => !Object.hasOwn(card, 'name'))));
     assert((await readSql()).data.every(r => r.player_deck), 'SQL mirror not maintained');
     const priorCount = await count();
     await assert.rejects(() => capture([makeRow(0)]), /reviewed replay/);
