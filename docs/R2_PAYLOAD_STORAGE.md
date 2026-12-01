@@ -96,6 +96,7 @@ Set only in server environments:
 ```dotenv
 R2_HISTORY_ENABLED=0
 R2_HISTORY_SHADOW_WRITE=0
+R2_HISTORY_AUTO_ENROLL=0
 R2_ENDPOINT=https://ACCOUNT_ID.r2.cloudflarestorage.com
 R2_BUCKET=rival-royale-history-test
 R2_ACCESS_KEY_ID=
@@ -197,6 +198,13 @@ authoritative for every shadow subject. The source digest avoids unchanged
 scheduled captures; repeated bulk copies verify and reuse unchanged snapshots.
 Replication errors leave SQL data intact, surface sync failure, and retry later.
 Neither `replicate-all` nor `verify-all` can activate or compact a subject.
+
+After all web and scheduled writers have passed deployment checks, setting
+`R2_HISTORY_AUTO_ENROLL=1` with both flags above enabled routes newly captured
+subjects through the same verified export/publish operation. The SQL capture
+commits first; failed upload or fingerprint verification leaves SQL authoritative.
+It retains full SQL payloads and never compacts them. This keeps new accounts
+and newly tracked friends on R2 after the initial operator backfill.
 
 Use `verify USER_ID PLAYER_TAG FRIEND_ID` to check a specific replica. Before
 compaction it compares full SQL payloads and exact IDs; after compaction it can

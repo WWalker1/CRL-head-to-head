@@ -54,11 +54,10 @@ jobs:
       PGDATABASE: history_test
     steps:
       - uses: actions/checkout@v4
-      - name: Apply baseline and proposal only to disposable Postgres
+      - name: Apply migrations only to disposable Postgres
         run: |
           psql -v ON_ERROR_STOP=1 -f supabase/tests/r2_history_fixture.sql
           for migration in supabase/migrations/*.sql; do
             psql -v ON_ERROR_STOP=1 -f "$migration"
           done
-          psql -v ON_ERROR_STOP=1 -f supabase/proposals/r2_history.sql
           psql -v ON_ERROR_STOP=1 -f supabase/tests/r2_history_contract.sql

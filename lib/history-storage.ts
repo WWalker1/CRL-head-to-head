@@ -77,7 +77,7 @@ export async function persistHistory(client: any, subject: HistorySubject, battl
     if (error) throw new Error('Could not store match history. Check migration 009.');
     // Opt-in shadow replication leaves SQL authoritative. Failure is surfaced to
     // the sync result; SQL data already committed remains safe for the next retry.
-    if (r2ShadowEnabled()) await mirrorHistoryToR2(client, subject);
+    if (r2ShadowEnabled()) await mirrorHistoryToR2(client, subject, process.env.R2_HISTORY_AUTO_ENROLL === '1');
     if (snapshot) {
       // Publish the digest only after the complete history upsert has committed successfully.
       const state = await client.from('history_subject_totals').update({ last_log_digest: digest })

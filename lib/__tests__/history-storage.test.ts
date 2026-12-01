@@ -1,7 +1,9 @@
 import { getPlayerBattleLog } from '../clashRoyaleApi';
 import { captureUserHistory, persistHistory } from '../history-storage';
+import * as r2 from '../r2-history';
 
 jest.mock('../clashRoyaleApi', () => ({ getPlayerBattleLog: jest.fn() }));
+jest.mock('../r2-history', () => ({ __esModule: true, ...jest.requireActual('../r2-history') }));
 
 const mockedGetPlayerBattleLog = jest.mocked(getPlayerBattleLog);
 const apiCards = Array.from({ length: 8 }, (_, index) => ({
@@ -51,6 +53,30 @@ function makeClient(error: unknown = null) {
 
 describe('history storage', () => {
   beforeEach(() => jest.clearAllMocks());
+
+  it.each(['0', '1'])('enrolls new subjects only after SQL capture and the explicit rollout flag (%s)', async autoEnroll => {
+    const saved = { enabled: process.env.R2_HISTORY_ENABLED, shadow: process.env.R2_HISTORY_SHADOW_WRITE, auto: process.env.R2_HISTORY_AUTO_ENROLL };
+    process.env.R2_HISTORY_ENABLED = '1';
+    process.env.R2_HISTORY_SHADOW_WRITE = '1';
+    process.env.R2_HISTORY_AUTO_ENROLL = autoEnroll;
+    const state = jest.spyOn(r2, 'historyManifest').mockResolvedValue(null);
+    const mirror = jest.spyOn(r2, 'mirrorHistoryToR2').mockResolvedValue({} as any);
+    try {
+      const { client, upsert } = makeClient();
+      const subject = { userId: 'owner', playerTag: '#PLAYER' };
+      await persistHistory(client, subject, [battle('#PLAYER')]);
+      expect(mirror).toHaveBeenCalledWith(client, subject, autoEnroll === '1');
+      expect(upsert.mock.invocationCallOrder[0]).toBeLessThan(mirror.mock.invocationCallOrder[0]);
+      mirror.mockClear();
+      await expect(persistHistory(makeClient(new Error('offline')).client, subject, [battle('#PLAYER')])).rejects.toThrow('Could not store');
+      expect(mirror).not.toHaveBeenCalled();
+    } finally {
+      state.mockRestore(); mirror.mockRestore();
+      for (const [key, value] of Object.entries({ R2_HISTORY_ENABLED: saved.enabled, R2_HISTORY_SHADOW_WRITE: saved.shadow, R2_HISTORY_AUTO_ENROLL: saved.auto })) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
+  });
 
   it('skips unchanged snapshots only after publishing a successful history write', async () => {
     const upsert = jest.fn().mockResolvedValue({ error: null });

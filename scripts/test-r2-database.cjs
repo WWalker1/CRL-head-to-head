@@ -11,7 +11,7 @@ async function createTestDatabase() {
   let currentFile;
   try {
     const migrations = (await fs.readdir(path.join(root, 'supabase/migrations'))).filter(x => x.endsWith('.sql')).sort();
-    const files = ['supabase/tests/r2_history_fixture.sql', ...migrations.map(x => 'supabase/migrations/' + x), 'supabase/proposals/r2_history.sql'];
+    const files = ['supabase/tests/r2_history_fixture.sql', ...migrations.map(x => 'supabase/migrations/' + x)];
     for (currentFile of files) {
       const sql = (await fs.readFile(path.join(root, currentFile), 'utf8')).replace('CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\";', '');
       await db.exec(sql);
