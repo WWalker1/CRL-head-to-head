@@ -2,6 +2,7 @@
 // unnecessary; the final real-bucket probe remains a separate acceptance gate.
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
+const { rollbackArchive, promoteArchive, updateArchive, readArchive, initializeArchive, archiveDeckKey } = require('../workers/nightly-sync/dist/lib/history-archive.js');
 const { createTestDatabase } = require('./test-r2-database.cjs');
 const { runHistoryReplication } = require('../workers/nightly-sync/dist/lib/r2-replication.js');
 const { mirrorHistoryToR2, historyManifest, persistR2History, readR2Payloads, hydrateHistory, verifyHistoryReplica } = require('../workers/nightly-sync/dist/lib/r2-history.js');
@@ -10,7 +11,7 @@ function postgresClient(db) {
   return { rpc: async (name, args = {}) => {
     assert.match(name, /^r2_history_[a-z_]+$/);
     const keys = Object.keys(args);
-    const values = keys.map(key => key === 'p_rows' ? JSON.stringify(args[key]) :
+    const values = keys.map(key => (key === 'p_rows' || key === 'p_decks' || (key === 'p_expected_source' && args[key] !== null)) ? JSON.stringify(args[key]) :
       key === 'p_source_ids' ? '{' + args[key].join(',') + '}' : args[key]);
     const argumentsSql = keys.map((key, index) => { assert.match(key, /^p_[a-z_]+$/); return key + ' => $' + (index + 1); }).join(',');
     try {
@@ -120,6 +121,29 @@ async function main() {
     assert.equal(Number(firstCount.rows[0].n), 2);
     assert.equal(Number(otherCount.rows[0].n), 1);
     assert((await client.rpc('r2_history_state', { p_user_id: otherUser, p_subject_type: 'friend', p_subject_id: firstFriend })).error);
+    const archiveFor = async sub => readArchive(store, await historyManifest(client,sub), sub);
+    const sqlKey = (await db.query('select public.history_deck_key($1::jsonb) k',[JSON.stringify(deck)])).rows[0].k;
+    assert.equal(archiveDeckKey(deck), sqlKey);
+    await promoteArchive(client,friendSubject,store);
+    assert.equal((await archiveFor(friendSubject)).total,2);
+    assert.equal(await updateArchive(client,friendSubject,{incoming:[makeFriend(3)],sourceIds:[makeRow(3).physical_match_id],digest:'a'.repeat(64)},store),1);
+    assert.equal(await updateArchive(client,friendSubject,{incoming:[makeFriend(3)],sourceIds:[makeRow(3).physical_match_id],digest:'a'.repeat(64)},store),0);
+    const archivedFriend=await archiveFor(friendSubject);
+    assert.equal(archivedFriend.total,3);
+    assert.equal(archivedFriend.decks[0].match_count,3);
+    assert.equal(archivedFriend.rows.length,3);
+    assert.equal((await readFriend()).data.length,2,'v2 sync wrote legacy detail rows');
+    await updateArchive(client,friendSubject,{predictions:[{physical_match_id:makeRow(3).physical_match_id,
+      prediction_scored_at:'2026-12-01T00:00:00Z',expected_win_probability:0.65,prediction_model_version:'score',
+      prediction_training_cutoff:null,prediction_eligible:true}]},store);
+    assert.equal((await archiveFor(friendSubject)).rows[0].expected_win_probability,0.65);
+    await rollbackArchive(client,friendSubject,store);
+    assert.equal((await readFriend()).data[0].expected_win_probability,0.65);
+    await promoteArchive(client,friendSubject,store);
+    const fresh={userId:otherUser,playerTag:'#FRESH'};
+    await initializeArchive(client,fresh,store);
+    assert.equal((await archiveFor(fresh)).total,0);
+    assert.equal((await archiveFor(friendSubject)).total,3);
     await db.query('delete from public.tracked_friends where id=$1', [firstFriend]);
     assert.equal((await db.query('select * from public.r2_history_manifests where subject_id=$1', [firstFriend])).rows.length, 0);
     assert((await db.query('select * from public.r2_history_objects where subject_id=$1', [firstFriend])).rows.length > 0, 'deletion lost object cleanup records');

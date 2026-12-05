@@ -1,4 +1,7 @@
 import { canonicalDeck, summarizeFriendHistory, type FriendHistorySummary } from './friend-history';
+import { historyManifest, r2HistoryEnabled } from './r2-history';
+import { readArchive } from './history-archive';
+import { createR2Store } from './r2-objects';
 import { SKILL_MODES, summarizeMatchupSkill } from './matchup-skill';
 import { buildPlayerStats } from './player-stats';
 import { asFriendHistory, saveHistoryPredictions, historyQuery, type HistorySubject } from './history-storage';
@@ -11,9 +14,19 @@ function modelDeck(deck: any) {
 }
 
 /** Keep 50 full matches, up to 1,000 deck summaries, and an exact lifetime match total. */
-export async function withAllTimeDecks(client: any, subject: HistorySubject, recent: FriendHistorySummary): Promise<FriendHistorySummary> {
+export async function withAllTimeDecks(client: any, subject: HistorySubject, recent: FriendHistorySummary, snapshot?: Awaited<ReturnType<typeof readArchive>>): Promise<FriendHistorySummary> {
   const subjectType = subject.friendId ? 'friend' : 'player';
   const subjectId = subject.friendId || subject.playerTag;
+  if (snapshot) {
+    const top = [...snapshot.decks].sort((a,b) => b.match_count-a.match_count || a.deck_key.localeCompare(b.deck_key));
+    return summarizeDeckTotals(recent,top.slice(0,5),snapshot.total);
+  }
+  const manifest = r2HistoryEnabled() ? await historyManifest(client, subject) : null;
+  if (manifest?.archive_version === 2) {
+    const archive = await readArchive(createR2Store(), manifest, subject);
+    const decks = archive.decks.sort((a,b) => b.match_count-a.match_count || a.deck_key.localeCompare(b.deck_key));
+    return summarizeDeckTotals(recent, decks.slice(0,5),archive.total);
+  }
   const [top, total] = await Promise.all([
     client.from('history_deck_totals').select('deck_key,deck,match_count')
       .eq('user_id', subject.userId).eq('subject_type', subjectType).eq('subject_id', subjectId)
@@ -21,8 +34,11 @@ export async function withAllTimeDecks(client: any, subject: HistorySubject, rec
     client.rpc('history_match_count', { p_user_id: subject.userId, p_subject_type: subjectType, p_subject_id: subjectId }),
   ]);
   if (top.error || total.error) throw new Error('Deck totals unavailable. Check migrations 011–012.');
-  const allTimeMatches = Number(total.data || 0);
-  const topDecks = (top.data || []).map((row: any) => {
+  return summarizeDeckTotals(recent,top.data || [],Number(total.data || 0));
+}
+
+function summarizeDeckTotals(recent: FriendHistorySummary, decks: any[], allTimeMatches: number) {
+  const topDecks = decks.map((row: any) => {
     const deck = canonicalDeck(row.deck);
     const count = Number(row.match_count);
     return { key: row.deck_key, cards: deck.cards, tower: deck.tower, towerLevel: deck.towerLevel,
@@ -34,7 +50,7 @@ export async function withAllTimeDecks(client: any, subject: HistorySubject, rec
 
 /** No outcomes or player identity are submitted to the deck predictor. */
 export async function readHistoryInsights(client: any, subject: HistorySubject) {
-  const { data, error } = await historyQuery(client, subject);
+  const { data, error, archive } = await historyQuery(client, subject);
   if (error) throw new Error('History unavailable. Check migration 009.');
   let rows: any[] = data || [];
   const serviceUrl = process.env.MODEL_SERVICE_URL?.replace(/\/$/, '');
@@ -74,5 +90,5 @@ export async function readHistoryInsights(client: any, subject: HistorySubject) 
   }
   const history = rows.map(asFriendHistory);
   const skill = summarizeMatchupSkill(history, version);
-  return { summary: await withAllTimeDecks(client, subject, summarizeFriendHistory(history)), skill, skillStatus, stats: buildPlayerStats(rows, version, skill) };
+  return { summary: await withAllTimeDecks(client, subject, summarizeFriendHistory(history), archive), skill, skillStatus, stats: buildPlayerStats(rows, version, skill) };
 }
