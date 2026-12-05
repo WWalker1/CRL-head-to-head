@@ -77,7 +77,7 @@ export async function persistHistory(client: any, subject: HistorySubject, battl
   });
   if (rows.length && r2HistoryEnabled()) {
     let manifest = await historyManifest(client, subject);
-    if (!manifest && process.env.R2_HISTORY_AUTO_ENROLL === '1') {
+    if (manifest?.archive_enrollment === true) {
       await initializeArchive(client, subject, createR2Store());
       manifest = await historyManifest(client, subject);
     }

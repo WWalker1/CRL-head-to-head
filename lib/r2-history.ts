@@ -8,7 +8,7 @@ import type { HistorySubject } from './history-storage';
 export const r2HistoryEnabled = () => process.env.R2_HISTORY_ENABLED === '1';
 export const r2ShadowEnabled = () => r2HistoryEnabled() && process.env.R2_HISTORY_SHADOW_WRITE === '1';
 const identity = (s: HistorySubject) => ({ p_user_id: s.userId, p_subject_type: s.friendId ? 'friend' : 'player', p_subject_id: s.friendId || s.playerTag });
-export interface HistoryManifest { backend: 'shadow' | 'r2'; generation: string; revision: number; object_key: string; checksum: string; source_ids: string[]; sql_fingerprint: string | null; compacted?: boolean; archive_version?: number }
+export interface HistoryManifest { backend: 'shadow' | 'r2'; generation: string; revision: number; object_key: string; checksum: string; source_ids: string[]; sql_fingerprint: string | null; compacted?: boolean; archive_version?: number; archive_enrollment?: boolean }
 export async function historyManifest(client: any, subject: HistorySubject): Promise<HistoryManifest | null> {
   const result = await client.rpc('r2_history_state', identity(subject));
   if (result.error) throw new Error('History routing unavailable');
