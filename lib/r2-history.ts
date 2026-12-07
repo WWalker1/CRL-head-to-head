@@ -127,7 +127,7 @@ export async function persistR2History(client: any, subject: HistorySubject, inc
       p_key: uploaded?.key || manifest.object_key, p_checksum: uploaded?.checksum || manifest.checksum,
       p_rows: added, p_source_ids: sourceIds, p_digest: digest,
     });
-    if (result.error?.code === '40001') continue;
+    if (result.error?.code === 'PT409' || result.error?.code === '40001') continue;
     if (result.error) throw new Error('History commit failed; retry from durable state');
     return Number(result.data?.inserted || 0);
   }

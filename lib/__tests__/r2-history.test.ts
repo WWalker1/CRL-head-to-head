@@ -104,11 +104,11 @@ describe('R2 capture commit protocol', () => {
     expect(h.getCounts().counted).toBe(1);
     expect(h.store.put).toHaveBeenCalledTimes(1);
   });
-  test('CAS conflict retries without counting twice', async () => {
+  test.each(['PT409', '40001'])('CAS conflict %s retries without counting twice', async (code) => {
     const h = harness(); const rpc = h.client.rpc.getMockImplementation()!;
     let conflict = true;
     h.client.rpc.mockImplementation(async (name, args) => {
-      if (name === 'r2_history_commit' && conflict) { conflict = false; return { error: { code: '40001' } }; }
+      if (name === 'r2_history_commit' && conflict) { conflict = false; return { error: { code } }; }
       return rpc(name, args);
     });
     expect(await h.run([row(3)])).toBe(1);

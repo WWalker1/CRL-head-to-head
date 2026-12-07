@@ -175,7 +175,7 @@ export async function updateArchive(client:any, subject:HistorySubject, change:C
     }
     const object=await writeArchiveObject(client,a,store);
     const result=await publish(client,m,a,object,ids,digest,null);
-    if(result.error?.code==='40001') continue;
+    if(result.error?.code === 'PT409' || result.error?.code === 'PT409' || result.error?.code === '40001') continue;
     if(result.error) throw new Error('Archive write failed: '+result.error.code);
     return added;
   }
