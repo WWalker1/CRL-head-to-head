@@ -14,5 +14,6 @@ WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/workers/nightly-sync/dist ./workers/nightly-sync/dist
 COPY workers/nightly-sync/run.cjs ./workers/nightly-sync/run.cjs
+COPY workers/nightly-sync/gc.cjs ./workers/nightly-sync/gc.cjs
 USER node
 CMD ["node", "workers/nightly-sync/run.cjs"]

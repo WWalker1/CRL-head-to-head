@@ -303,3 +303,17 @@ bandwidth are separate from R2's free internet egress.
   changes have been made. Both runtime R2 flags remain off by default.
 
 This is preparation for a tested rollout, not a report of a completed migration.
+
+### Automated archive garbage collection
+
+Railway service history-archive-gc uses the nightly worker Dockerfile with
+`node workers/nightly-sync/gc.cjs` at 04:15 and 16:15 UTC. It references the
+nightly service's Supabase and R2 variables. Keep this start command separate
+from battle sync. Test with `node --test workers/nightly-sync/gc.test.cjs`.
+
+The database claims up to 200 unreferenced objects older than 72 hours at a
+time, excluding current and previous versions. The worker caps each run at
+15 batches or 15 minutes. It only acknowledges successful R2 deletions.
+An interrupted batch can be reclaimed after one hour. Look for
+history_gc_complete and its deleted count. On failure, inspect the aggregate
+stage and check credentials and service availability before the next cron.
