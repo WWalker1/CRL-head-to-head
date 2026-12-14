@@ -40,7 +40,7 @@ export async function POST(request: NextRequest) {
   const snapshot = createSnapshot(friend, summary, body.includeDecks === true);
   const shareId = createShareId(); const { error } = await client.from('rivalry_shares').insert({ share_id: shareId, owner_user_id: user.id, tracked_friend_id: friend.id, snapshot });
   if (error) return NextResponse.json({ error: 'Unable to create share' }, { status: 503 });
-  const shareOrigin = process.env.RIVALRY_PUBLIC_ORIGIN || new URL(request.url).origin;
+  const shareOrigin = process.env.RIVALRY_PUBLIC_ORIGIN || process.env.NEXT_PUBLIC_SITE_URL || new URL(request.url).origin;
   return NextResponse.json({ shareId, snapshot, shareUrl: `${shareOrigin.replace(/\/$/, '')}/rivalry/${encodeURIComponent(shareId)}` }, { status: 201 });
 }
 

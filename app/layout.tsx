@@ -93,7 +93,7 @@ export default function RootLayout({
           strategy="afterInteractive"
           crossOrigin="anonymous"
         /> : null}
-        <Analytics />
+        {process.env.VERCEL === '1' && <Analytics />}
         <PostHogAuth />
         <Toaster position="top-right" />
       </body>

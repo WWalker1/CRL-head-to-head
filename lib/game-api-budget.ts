@@ -1,3 +1,4 @@
+import { clientAddress } from './client-address';
 import { createHmac } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
@@ -11,8 +12,7 @@ export async function reserveGameApi(request: NextRequest, userId: string | null
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const unavailable = () => ({ response: NextResponse.json({ error: 'Refresh limits are unavailable. Try again shortly.' }, { status: 503 }) });
   if (!url || !key) return unavailable();
-  const forwarded = request.headers.get('x-vercel-forwarded-for') || request.headers.get('x-forwarded-for');
-  const address = forwarded?.split(',').at(-1)?.trim() || 'unknown';
+  const address = clientAddress(request.headers);
   const addressDigest = createHmac('sha256', key).update(address).digest('hex');
   const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
   try {

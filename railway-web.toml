@@ -1,0 +1,10 @@
+[build]
+builder = "RAILPACK"
+buildCommand = "npm run build -- --webpack"
+
+[deploy]
+startCommand = "sh -c 'node scripts/check-railway-web.mjs && exec node_modules/.bin/next start -H 0.0.0.0'"
+healthcheckPath = "/healthz"
+healthcheckTimeout = 120
+restartPolicyType = "ON_FAILURE"
+restartPolicyMaxRetries = 3

@@ -1,3 +1,4 @@
+import { clientAddress } from './client-address';
 import { createHmac } from 'node:crypto';
 import { createClient } from '@supabase/supabase-js';
 import { NextRequest, NextResponse } from 'next/server';
@@ -10,10 +11,7 @@ export async function checkAnonymousRateLimit(request: NextRequest, operation: O
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key) return NextResponse.json({ error: 'Public request limits are unavailable.' }, { status: 503 });
 
-  // Vercel supplies this header at the edge. In local development, the final
-  // forwarded address is used so clients cannot choose the first entry.
-  const forwarded = request.headers.get('x-vercel-forwarded-for') || request.headers.get('x-forwarded-for');
-  const address = forwarded?.split(',').at(-1)?.trim() || 'unknown';
+  const address = clientAddress(request.headers);
   const digest = createHmac('sha256', key).update(address).digest('hex');
   try {
     const supabase = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
